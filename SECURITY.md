@@ -16,7 +16,7 @@ and the transient session key, you do not take attacker-controlled data across
 a trust boundary. `RaopSender::setStrictReceiverAuth(true)` (`airplay_send --strict`)
 makes them fail closed: a wrong or missing proof / signature aborts the session
 before any setup traffic. it is opt-in until it has been confirmed against real
-receivers; making it the default is on the roadmap (see `ROADMAP.md`).
+receivers; issue #3 tracks making it the default.
 
 what IS defended: the untrusted-input parsers (bplist00 / TLV8 / RTSP / the
 encrypted event-channel frames) are bounds-checked against out-of-bounds reads,

@@ -1,6 +1,15 @@
 # changelog
 
 ## unreleased
+- mdns browser (`raop_mdns.*`): `raopBrowseReceivers()` finds the receivers on
+  the lan with its own dns-sd codec on one multicast socket (no avahi / bonjour,
+  shares port 5353 with the system responder) and derives the pairing mode from
+  their txt flags (`raopClassifyReceiver()`: apple tv -> pin, mac / homepod ->
+  transient, pw -> digest, et=4 -> auth-setup). `airplay_send --list`, and a
+  receiver can be named instead of addressed. `raop_mdns_tests` covers the
+  codec, the catalog and the classification on hand-built packets.
+- the standalone build has had its real-hardware pass. the roadmap file is
+  gone; open items are github issues.
 - **m1..m3 landed: the sender is standalone and Qt-free.** `raop_sender` is now
   a sans-i/o state machine (no socket, timer or thread of its own) behind the
   six-method `RaopIo` seam (`raop_io.h`); `RaopLoop` (`raop_loop.*`) is the

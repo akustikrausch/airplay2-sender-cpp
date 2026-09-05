@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 //
-// raop_log.h -- the log sink (ROADMAP m2) and a small "{}" formatter.
+// raop_log.h -- the log sink and a small "{}" formatter.
 // ----------------------------------------------------------------------------
 // the sender used to log through a host header. now the host hands it ONE
 // std::function and receives finished lines; an empty sink silences it. the

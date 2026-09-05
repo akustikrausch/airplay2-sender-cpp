@@ -33,7 +33,7 @@
 // RECORD with Range + Session + RTP-Info, which is what RAOP receivers
 // have parsed since 2004 and strictly more conventional.
 //
-// i/o (ROADMAP m1): every socket write goes through io_ (RaopIo), every
+// i/o: every socket write goes through io_ (RaopIo), every
 // byte that arrives comes in through onTcpData()/onUdpDatagram(), and the
 // timers are deadlines the host wakes us for via tick(). The bytes built
 // here are identical to the Qt version's; only the plumbing changed.

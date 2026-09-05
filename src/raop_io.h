@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 //
-// raop_io.h -- the sender's outbound i/o seam (ROADMAP m1).
+// raop_io.h -- the sender's outbound i/o seam.
 // ----------------------------------------------------------------------------
 // RaopSender is sans-i/o: it owns no socket, no timer and no thread. it asks
 // its host for exactly six things through this interface (tcp connect / send /

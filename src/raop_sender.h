@@ -31,7 +31,7 @@
 // shairport-sync / emanuelecozzi's AP2 notes as a SPEC -- not a line of their
 // code is here. see README + the .cpp for the per-section attribution.
 //
-// i/o model (ROADMAP m1): this class is sans-i/o. it owns no socket, timer or
+// i/o model: this class is sans-i/o. it owns no socket, timer or
 // thread. it sends through the six-method RaopIo seam (raop_io.h) and the
 // host pushes everything that happens back in through the on*() / tick()
 // methods below. RaopLoop (raop_loop.h) is the bundled portable host; a Qt

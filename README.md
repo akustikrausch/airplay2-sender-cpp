@@ -125,6 +125,7 @@ src/
   raop_sender.h   / .cpp    the AP2 sender state machine (the recipe, in code), sans-i/o
   raop_io.h                 the six-method seam the sender sends through
   raop_loop.h     / .cpp    the bundled poll()/WSAPoll() host: sockets + the run loop
+  raop_mdns.h     / .cpp    the dns-sd browser: finds receivers + reads their pairing flags
   raop_qt_host.h  / .cpp    optional: the same host on Qt sockets (off by default)
   raop_auth.h               how a receiver wants to be authenticated (the Auth enum)
   raop_creds.h              the stored-pairing credentials blob (json, no qt)
@@ -133,6 +134,7 @@ src/
 example/airplay_send.cpp    the cli demo: pair, set up, stream a wav
 test/core_tests.cpp         the protocol core against an in-process fake receiver
 test/loop_tests.cpp         the poll host against a real loopback receiver
+test/mdns_tests.cpp         the dns-sd codec, catalog and classification on hand-built packets
 third_party/ed25519/        the one primitive mbed tls lacks (zlib, vendored)
 ```
 
@@ -167,8 +169,8 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-that builds `airplay_crypto`, `raop_sender` (core + host), the `airplay_send`
-demo and the two test binaries.
+that builds `airplay_crypto`, `raop_sender` (core + host + browser), the
+`airplay_send` demo and the three test binaries.
 
 | cmake option | default | what it does |
 |---|---|---|
@@ -184,20 +186,33 @@ keeps the build to just that.
 ### the demo
 
 ```
-./build/airplay_send <receiver-ip> [file.wav] [--atv | --mac | --ap1] [--name TEXT] [--volume 0..100] [--strict]
+./build/airplay_send --list                          # who is on the lan (mdns, 2 s)
+./build/airplay_send "Living Room" song.wav          # by name: ip, port and pairing mode come from the browse
+./build/airplay_send 192.168.1.20 song.wav --atv     # by ip: say which pairing mode
 ```
 
-- `--atv` (default): apple tv, hap pairing with the on-screen pin. the pin is
-  asked once; the long-term credentials are saved next to the binary
-  (`airplay_creds_<ip>.json`) and later runs skip it.
+`--list` prints every receiver that answers, with the pairing mode its flags
+imply:
+
+```
+  Living Room     192.168.1.20:7000    AppleTV14,1   airplay 2, on-screen pin   sf=0x644
+  MacBook Pro     192.168.1.30:7000    Mac15,7       airplay 2, transient       sf=0x204
+  Kitchen         192.168.1.40:5000    ShairportSync airplay 1                  sf=0x4
+```
+
+- `--atv`: apple tv, hap pairing with the on-screen pin. the pin is asked
+  once; the long-term credentials are saved next to the binary and later runs
+  skip it. the default when you pass an ip.
 - `--mac` / `--homepod`: hap transient pairing, no pin.
 - `--ap1`: airplay 1, plain rtsp (shairport-sync, apple tv 3, raop speakers).
 - no file: a 440 Hz test tone. a wav needs 16-bit pcm, mono or stereo, any rate.
 - ctrl-c sends TEARDOWN and exits.
 
-the receiver's ip comes from mdns (`dns-sd -B _raop._tcp` on a mac,
-`avahi-browse _raop._tcp` on linux, or the receiver's network settings); a
-bundled browser is still on the roadmap.
+the browser is the library's own (`raop_mdns.h`): a small dns-sd codec on one
+multicast socket, no avahi or bonjour needed, sharing port 5353 with whatever
+responder the os already runs. a wrong pairing guess is not fatal: the sender
+falls back on its own (a 470 on transient pairing switches to the pin, a 403
+on the pin start switches to transient).
 
 ### the windows / vm gotcha (firewall + udp)
 
@@ -213,32 +228,31 @@ handshake timeout. (diagnosed on a windows vm by @rursache in #1, thanks.)
 ### using the library
 
 ```cpp
+// find the receivers (blocks ~2 s): name, ip, port, model, and the pairing
+// mode the flags imply (r.auth / r.airplay2)
+const std::vector<RaopReceiver> found = raopBrowseReceivers();
+const RaopReceiver& r = found.at(0);
+
 RaopLoop   loop;                       // or RaopQtHost inside a Qt app
 RaopSender sender(loop, events, log);  // events: launched / closed / pinRequired / credentialsObtained
 sender.attachRing(&ring);              // your audio thread feeds the ring (16-bit stereo, any rate)
 sender.setInputFormat(48000);
 sender.setIdentity({"my player", "AA:BB:CC:DD:EE:FF", "iPhone14,3"});
-sender.setAuth(RaopDeviceInfo::Auth::HapPin, /*airplay2=*/true, deviceId, storedCredsJson, "");
-sender.start(ip, 7000, "Living Room");
+sender.setAuth(r.auth, r.airplay2, r.deviceId, storedCredsJson, "");
+sender.start(r.ip, r.port(), r.name);
 loop.run(sender);                      // until loop.requestStop(); sender.stop() sends TEARDOWN
 ```
 
 ## status (read me)
 
 this is **lifted, working, and verified** out of **FXChainPlayer**, where it
-casts to a real Apple TV 4K (`AppleTV14,1`) and a MacBook every day. roadmap
-**m1..m3 have landed**: the sender is a **standalone, Qt-free library**. the
+casts to a real Apple TV 4K (`AppleTV14,1`) and a MacBook every day, and the
+**standalone, Qt-free build has been run against the same real hardware**. the
 state machine is sans-i/o, the bundled `RaopLoop` drives it on linux, macos and
-windows, `airplay_send` is the runnable proof, and the test suite walks the
-complete ap1 and ap2 handshakes (pair-setup, pair-verify, the encrypted control
-channel, the event channel, encrypted alac audio) against an in-process fake
-receiver, byte for byte.
-
-honest caveat: the wire bytes are the verified Qt build's and the tests pin
-them, but the Qt-free build itself has not had its fresh listen against the
-apple tv / macbook yet. that is the first item in `ROADMAP.md`. still open
-after that: a bundled mdns browser (you pass the receiver's ip today) and
-fail-closed receiver auth by default (available as an option, see security).
+windows, the bundled mdns browser finds the receivers, `airplay_send` is the
+runnable proof, and the test suite walks the complete ap1 and ap2 handshakes
+(pair-setup, pair-verify, the encrypted control channel, the event channel,
+encrypted alac audio) against an in-process fake receiver, byte for byte.
 
 if you want the polished player it lives in, here:
 
@@ -255,8 +269,7 @@ man-in-the-middle could in principle accept your session and you'd stream to it
 trust boundary, it's a *sender*).
 `RaopSender::setStrictReceiverAuth(true)` (`airplay_send --strict`) makes both
 checks **fail closed**: a wrong or missing proof / signature aborts the session
-before any setup traffic. it is opt-in until it has been confirmed against real
-receivers; making it the default is on the roadmap.
+before any setup traffic. it is opt-in.
 
 what is defended either way: the untrusted-input parsers (bplist / TLV8 / RTSP /
 the encrypted event frames) are bounds-checked against OOB + alloc-DoS, and the

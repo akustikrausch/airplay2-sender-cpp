@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 //
-// raop_auth.h -- how a receiver wants to be authenticated (ROADMAP m2).
+// raop_auth.h -- how a receiver wants to be authenticated.
 // ----------------------------------------------------------------------------
-// this enum used to come from the host's mdns browser header; it was the one
-// thing the sender needed from discovery. a caller with its own discovery
-// maps the receiver's mdns txt record onto it (roughly: `pw=true` ->
-// Password, `am=AirPort*` -> AuthSetup, an `sf`/`features` flag set with the
-// HomeKit bits -> HapPin for an apple tv, HapTransient for a homepod / mac)
-// and passes the resolved host to RaopSender::start().
+// the bundled browser (raop_mdns.h) derives it from a receiver's mdns txt
+// record, see raopClassifyReceiver(); a caller with its own discovery does
+// the same mapping and passes the resolved host to RaopSender::start().
 
 #include <cstdint>
 
