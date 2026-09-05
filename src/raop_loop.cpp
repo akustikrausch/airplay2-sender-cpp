@@ -17,26 +17,7 @@
 #include "raop_loop.h"
 #include "raop_sender.h"
 
-#ifdef _WIN32
-  #ifndef WIN32_LEAN_AND_MEAN
-    #define WIN32_LEAN_AND_MEAN
-  #endif
-  #ifndef NOMINMAX
-    #define NOMINMAX
-  #endif
-  #include <winsock2.h>
-  #include <ws2tcpip.h>
-#else
-  #include <arpa/inet.h>
-  #include <errno.h>
-  #include <fcntl.h>
-  #include <netdb.h>
-  #include <netinet/in.h>
-  #include <netinet/tcp.h>
-  #include <poll.h>
-  #include <sys/socket.h>
-  #include <unistd.h>
-#endif
+#include "raop_net_shim.h"
 
 #include <algorithm>
 #include <array>
@@ -50,63 +31,7 @@ namespace fxchain {
 
 namespace {
 
-#ifdef _WIN32
-using sock_t   = SOCKET;
-using pollfd_t = WSAPOLLFD;
-using buflen_t = int;
-constexpr sock_t kBadSock = INVALID_SOCKET;
-constexpr short  kPollIn  = POLLRDNORM;
-constexpr short  kPollOut = POLLWRNORM;
-constexpr int    kSendFlags = 0;
-constexpr int    kShutWrite = SD_SEND;
-int  lastError()              { return WSAGetLastError(); }
-bool wouldBlock(int e)        { return e == WSAEWOULDBLOCK; }
-bool connectInProgress(int e) { return e == WSAEWOULDBLOCK || e == WSAEINPROGRESS; }
-void closeSocket(sock_t s)    { ::closesocket(s); }
-bool setNonBlocking(sock_t s) { u_long one = 1; return ::ioctlsocket(s, FIONBIO, &one) == 0; }
-int  pollSockets(pollfd_t* p, size_t n, int ms) { return ::WSAPoll(p, ULONG(n), ms); }
-std::string errorText(int e)  { return "winsock error " + std::to_string(e); }
-#else
-using sock_t   = int;
-using pollfd_t = pollfd;
-using buflen_t = size_t;
-constexpr sock_t kBadSock = -1;
-constexpr short  kPollIn  = POLLIN;
-constexpr short  kPollOut = POLLOUT;
-#ifdef MSG_NOSIGNAL
-constexpr int    kSendFlags = MSG_NOSIGNAL;
-#else
-constexpr int    kSendFlags = 0;
-#endif
-constexpr int    kShutWrite = SHUT_WR;
-int  lastError()              { return errno; }
-bool wouldBlock(int e)        { return e == EAGAIN || e == EWOULDBLOCK; }
-bool connectInProgress(int e) { return e == EINPROGRESS || e == EAGAIN || e == EWOULDBLOCK; }
-void closeSocket(sock_t s)    { ::close(s); }
-bool setNonBlocking(sock_t s) {
-    const int f = ::fcntl(s, F_GETFL, 0);
-    return f >= 0 && ::fcntl(s, F_SETFL, f | O_NONBLOCK) == 0;
-}
-int  pollSockets(pollfd_t* p, size_t n, int ms) { return ::poll(p, nfds_t(n), ms); }
-std::string errorText(int e)  { return std::strerror(e); }
-#endif
-
-// macOS has no MSG_NOSIGNAL; SO_NOSIGPIPE on the socket does the same job.
-void disableSigpipe(sock_t s) {
-#ifdef SO_NOSIGPIPE
-    int one = 1;
-    ::setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, reinterpret_cast<const char*>(&one), sizeof(one));
-#else
-    (void)s;
-#endif
-}
-
-bool toSockAddr(const std::string& ip, uint16_t port, sockaddr_in& out) {
-    std::memset(&out, 0, sizeof(out));
-    out.sin_family = AF_INET;
-    out.sin_port   = htons(port);
-    return ::inet_pton(AF_INET, ip.c_str(), &out.sin_addr) == 1;
-}
+using namespace raop_net;
 
 RaopEndpoint fromSockAddr(const sockaddr_in& a) {
     char buf[INET_ADDRSTRLEN] = {0};

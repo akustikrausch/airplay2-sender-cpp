@@ -63,12 +63,14 @@ target_link_libraries(airplay_crypto PUBLIC mbedcrypto ed25519)
 target_compile_features(airplay_crypto PUBLIC cxx_std_20)
 airplay_warnings(airplay_crypto)
 
-# --- the sender (sans-i/o state machine) + the bundled poll host (m1) ---
-# raop_sender knows no socket; RaopLoop is the portable host that drives it.
-# together they are the whole library: plain C++20 + airplay_crypto.
+# --- the sender (sans-i/o state machine), the bundled poll host, the mdns browser ---
+# raop_sender knows no socket; RaopLoop is the portable host that drives it;
+# raopBrowseReceivers() finds receivers on the lan. together they are the
+# whole library: plain C++20 + airplay_crypto.
 add_library(raop_sender STATIC
     src/raop_sender.cpp
-    src/raop_loop.cpp)
+    src/raop_loop.cpp
+    src/raop_mdns.cpp)
 target_include_directories(raop_sender PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(raop_sender PUBLIC airplay_crypto)
 target_compile_features(raop_sender PUBLIC cxx_std_20)
@@ -87,7 +89,7 @@ if(AIRPLAY_BUILD_QT_HOST)
     airplay_warnings(raop_sender_qt)
 endif()
 
-# --- airplay_send: the cli demo (m3) ---
+# --- airplay_send: the cli demo ---
 if(AIRPLAY_BUILD_EXAMPLE)
     find_package(Threads REQUIRED)
     add_executable(airplay_send example/airplay_send.cpp)
@@ -103,6 +105,8 @@ endif()
 #   audio), strict receiver auth, the creds codec, the formatter.
 # raop_loop_tests: the poll host against a real loopback receiver (connect,
 #   refused connect, remote close + reconnect, udp replies to the source).
+# raop_mdns_tests: the dns-sd codec + catalog + classification on hand-built
+#   packets; RAOP_MDNS_LIVE_TEST=1 adds a round trip over the real socket.
 if(AIRPLAY_BUILD_TESTS)
     enable_testing()
     find_package(Threads REQUIRED)
@@ -115,4 +119,9 @@ if(AIRPLAY_BUILD_TESTS)
     target_link_libraries(raop_loop_tests PRIVATE raop_sender Threads::Threads)
     airplay_warnings(raop_loop_tests)
     add_test(NAME raop_loop_tests COMMAND raop_loop_tests)
+
+    add_executable(raop_mdns_tests test/mdns_tests.cpp)
+    target_link_libraries(raop_mdns_tests PRIVATE raop_sender Threads::Threads)
+    airplay_warnings(raop_mdns_tests)
+    add_test(NAME raop_mdns_tests COMMAND raop_mdns_tests)
 endif()

@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // airplay_send -- stream a wav file (or a test tone) to an AirPlay receiver.
-// the ROADMAP m3 demo: what you clone, build and run to prove the sender on
-// your own hardware (Apple TV, HomePod, a Mac, or an AirPlay-1 receiver such
-// as shairport-sync).
+// what you clone, build and run to prove the sender on your own hardware
+// (Apple TV, HomePod, a Mac, or an AirPlay-1 receiver such as shairport-sync).
 //
-//   airplay_send <receiver-ip> [file.wav] [--atv | --mac | --ap1]
+//   airplay_send --list [--browse-ms N]
+//   airplay_send <receiver-name | receiver-ip> [file.wav] [--atv | --mac | --ap1]
 //                [--port N] [--name TEXT] [--volume 0..100]
-//                [--creds FILE] [--strict] [--quiet]
+//                [--creds FILE] [--strict] [--quiet] [--browse-ms N]
 //
-//   --atv   apple tv: hap pairing with the on-screen pin (default). the
+//   --list  browse the lan (mdns) and print every receiver that answers.
+//           a receiver can then be named instead of addressed: its ip, port
+//           and pairing mode come from the browse. an ip needs the mode:
+//   --atv   apple tv: hap pairing with the on-screen pin (the default). the
 //           long-term credentials are saved next to the binary, so the pin
 //           is only asked once per receiver.
 //   --mac   mac / homepod: hap transient pairing, fixed pin 3939, no ui.
@@ -17,13 +20,14 @@
 //   --strict fail closed when the receiver's proof / signature is wrong.
 //
 // exit code: 0 after ctrl-c, 1 when the session failed or the receiver ended
-// it, 2 on a usage error.
+// it, 2 on a usage error (or a name that matched nothing / several).
 //
 // the audio goes through the same lock-free ring a real player feeds from
 // its audio thread: a producer thread keeps it topped up, the sender pulls
 // 352-frame packets out of it on the loop thread. no file = a 440 Hz tone.
 
 #include "raop_loop.h"
+#include "raop_mdns.h"
 #include "raop_sender.h"
 #include "ring_buffer.h"
 
@@ -61,6 +65,27 @@ bool writeFile(const std::string& path, const std::string& data) {
     if (!f) return false;
     f << data;
     return bool(f);
+}
+
+std::string lower(std::string s) {
+    for (char& c : s) if (c >= 'A' && c <= 'Z') c = char(c + 32);
+    return s;
+}
+
+bool isIpv4Literal(const std::string& s) {
+    int parts = 0;
+    size_t start = 0;
+    for (;;) {
+        const size_t dot = s.find('.', start);
+        const std::string part = s.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
+        if (part.empty() || part.size() > 3) return false;
+        for (const char c : part) if (c < '0' || c > '9') return false;
+        if (std::atoi(part.c_str()) > 255) return false;
+        ++parts;
+        if (dot == std::string::npos) break;
+        start = dot + 1;
+    }
+    return parts == 4;
 }
 
 // a 16-bit pcm wav (mono or stereo, any rate) -> interleaved stereo s16.
@@ -117,21 +142,48 @@ void makeTone(std::vector<int16_t>& out, uint32_t& rate) {
     }
 }
 
+const char* modeText(RaopDeviceInfo::Auth auth, bool airplay2) {
+    using Auth = RaopDeviceInfo::Auth;
+    switch (auth) {
+    case Auth::HapPin:       return "airplay 2, on-screen pin";
+    case Auth::HapTransient: return "airplay 2, transient";
+    case Auth::Password:     return airplay2 ? "airplay 2, password" : "airplay 1, password";
+    case Auth::AuthSetup:    return "airplay 1, mfisap auth-setup";
+    case Auth::LegacyPin:    return "airplay 1, legacy pin (not supported)";
+    case Auth::None:         return airplay2 ? "airplay 2" : "airplay 1";
+    }
+    return "?";
+}
+
+void printReceivers(const std::vector<RaopReceiver>& rs) {
+    for (const auto& r : rs) {
+        std::printf("  %-28s %-21s %-18s %-28s sf=0x%x%s\n", r.name.c_str(),
+                    (r.ip.empty() ? r.host : r.ip + ":" + std::to_string(r.port())).c_str(),
+                    r.model.empty() ? "-" : r.model.c_str(), modeText(r.auth, r.airplay2), r.statusFlags,
+                    r.passwordRequired ? " pw" : "");
+    }
+}
+
 void usage() {
     std::fprintf(stderr,
-        "usage: airplay_send <receiver-ip> [file.wav] [--atv | --mac | --ap1]\n"
+        "usage: airplay_send --list [--browse-ms N]\n"
+        "       airplay_send <receiver-name | receiver-ip> [file.wav] [--atv | --mac | --ap1]\n"
         "                    [--port N] [--name TEXT] [--volume 0..100]\n"
-        "                    [--creds FILE] [--strict] [--quiet]\n"
-        "  no file -> a 440 Hz test tone. default: --atv (apple tv, on-screen pin), port 7000.\n");
+        "                    [--creds FILE] [--strict] [--quiet] [--browse-ms N]\n"
+        "  --list finds receivers on the lan; a receiver named on the command line is\n"
+        "  looked up the same way and brings its ip, port and pairing mode along.\n"
+        "  an ip needs the mode: --atv (default, apple tv pin), --mac (transient), --ap1.\n"
+        "  no file -> a 440 Hz test tone. default port 7000.\n");
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
-    std::string host, wav, name = "airplay-send", credsPath;
-    uint16_t port = 7000;
+    std::string target, wav, name = "airplay-send", credsPath;
+    uint16_t port = 0;
     double volume = 50.0;
-    bool strict = false, quiet = false;
+    bool strict = false, quiet = false, list = false, modeGiven = false;
+    int browseMs = 2000;
     auto auth = RaopDeviceInfo::Auth::HapPin;
     bool airplay2 = true;
 
@@ -141,23 +193,85 @@ int main(int argc, char** argv) {
             if (i + 1 >= argc) { std::fprintf(stderr, "%s needs a value\n", what); std::exit(2); }
             return argv[++i];
         };
-        if      (a == "--atv")    { auth = RaopDeviceInfo::Auth::HapPin;       airplay2 = true; }
-        else if (a == "--mac" || a == "--homepod") { auth = RaopDeviceInfo::Auth::HapTransient; airplay2 = true; }
-        else if (a == "--ap1")    { auth = RaopDeviceInfo::Auth::None;         airplay2 = false; }
+        if      (a == "--list")   list = true;
+        else if (a == "--atv")    { auth = RaopDeviceInfo::Auth::HapPin;       airplay2 = true;  modeGiven = true; }
+        else if (a == "--mac" || a == "--homepod") { auth = RaopDeviceInfo::Auth::HapTransient; airplay2 = true; modeGiven = true; }
+        else if (a == "--ap1")    { auth = RaopDeviceInfo::Auth::None;         airplay2 = false; modeGiven = true; }
         else if (a == "--port")   port = uint16_t(std::atoi(next("--port")));
         else if (a == "--name")   name = next("--name");
         else if (a == "--volume") volume = std::atof(next("--volume"));
         else if (a == "--creds")  credsPath = next("--creds");
+        else if (a == "--browse-ms") browseMs = std::atoi(next("--browse-ms"));
         else if (a == "--strict") strict = true;
         else if (a == "--quiet")  quiet = true;
         else if (a == "--help" || a == "-h") { usage(); return 0; }
         else if (!a.empty() && a[0] == '-') { std::fprintf(stderr, "unknown option %s\n", a.c_str()); usage(); return 2; }
-        else if (host.empty()) host = a;
-        else if (wav.empty())  wav = a;
+        else if (target.empty()) target = a;
+        else if (wav.empty())    wav = a;
         else { usage(); return 2; }
     }
-    if (host.empty()) { usage(); return 2; }
-    if (credsPath.empty()) credsPath = "airplay_creds_" + host + ".json";
+    if (browseMs < 200) browseMs = 200;
+
+    RaopLogSink log;
+    if (!quiet) {
+        log = [](RaopLogLevel level, const std::string& line) {
+            std::fprintf(stderr, "[%s] %s\n", level == RaopLogLevel::Warn ? "warn" : "info", line.c_str());
+        };
+    }
+
+    if (list) {
+        RaopBrowseOptions opt;
+        opt.window = std::chrono::milliseconds(browseMs);
+        std::printf("browsing the lan for %d ms...\n", browseMs);
+        const auto rs = raopBrowseReceivers(opt, log);
+        if (rs.empty()) { std::printf("no airplay receivers answered.\n"); return 1; }
+        std::printf("%zu receiver(s):\n", rs.size());
+        printReceivers(rs);
+        return 0;
+    }
+    if (target.empty()) { usage(); return 2; }
+
+    // a name instead of an ip: browse and pick, bringing ip / port / mode along
+    std::string host = target, credsKey = target, deviceId = target;
+    if (!isIpv4Literal(target)) {
+        RaopBrowseOptions opt;
+        opt.window = std::chrono::milliseconds(browseMs);
+        std::printf("looking for \"%s\" on the lan (%d ms)...\n", target.c_str(), browseMs);
+        const auto rs = raopBrowseReceivers(opt, log);
+        std::vector<const RaopReceiver*> exact, partial;
+        for (const auto& r : rs) {
+            if (lower(r.name) == lower(target)) exact.push_back(&r);
+            else if (lower(r.name).find(lower(target)) != std::string::npos) partial.push_back(&r);
+        }
+        const auto& hits = exact.empty() ? partial : exact;
+        if (hits.empty()) {
+            std::fprintf(stderr, "no receiver named \"%s\" answered. what did:\n", target.c_str());
+            printReceivers(rs);
+            return 2;
+        }
+        if (hits.size() > 1) {
+            std::fprintf(stderr, "\"%s\" matches several receivers, be more specific:\n", target.c_str());
+            std::vector<RaopReceiver> shown;
+            for (const auto* h : hits) shown.push_back(*h);
+            printReceivers(shown);
+            return 2;
+        }
+        const RaopReceiver& r = *hits[0];
+        host = r.ip.empty() ? r.host : r.ip;
+        if (port == 0) port = r.port();
+        if (!modeGiven) { auth = r.auth; airplay2 = r.airplay2; }
+        deviceId = r.deviceId.empty() ? r.host : r.deviceId;
+        credsKey = deviceId;
+        for (char& c : credsKey) if (c == ':' || c == '/' || c == '\\' || c == ' ') c = '-';
+        std::printf("receiver: %s  %s:%u  %s  (%s)  sf=0x%x\n", r.name.c_str(), host.c_str(), port,
+                    r.model.empty() ? "-" : r.model.c_str(), modeText(auth, airplay2), r.statusFlags);
+        if (auth == RaopDeviceInfo::Auth::LegacyPin) {
+            std::fprintf(stderr, "this receiver wants the pre-homekit pin pairing, which is not implemented.\n");
+            return 1;
+        }
+    }
+    if (port == 0) port = 7000;
+    if (credsPath.empty()) credsPath = "airplay_creds_" + credsKey + ".json";
 
     std::vector<int16_t> samples;
     uint32_t rate = 44100;
@@ -218,12 +332,6 @@ int main(int argc, char** argv) {
         else
             std::fprintf(stderr, ">> could not write %s\n", credsPath.c_str());
     };
-    RaopLogSink log;
-    if (!quiet) {
-        log = [](RaopLogLevel level, const std::string& line) {
-            std::fprintf(stderr, "[%s] %s\n", level == RaopLogLevel::Warn ? "warn" : "info", line.c_str());
-        };
-    }
 
     RaopSender sender(loop, std::move(events), std::move(log));
     senderPtr = &sender;
@@ -235,7 +343,7 @@ int main(int argc, char** argv) {
     identity.name = "airplay-send";
     sender.setIdentity(identity);
     sender.setNowPlaying("airplay-send", "airplay2-sender-cpp", wav.empty() ? "test tone" : wav);
-    sender.setAuth(auth, airplay2, host, readFile(credsPath), std::string());
+    sender.setAuth(auth, airplay2, deviceId, readFile(credsPath), std::string());
 
     // producer: keep the ring topped up, looping the audio, like a player's
     // audio callback would.
@@ -252,10 +360,7 @@ int main(int argc, char** argv) {
         }
     });
 
-    std::printf("connecting to %s:%u (%s, %s)...\n", host.c_str(), port, name.c_str(),
-                auth == RaopDeviceInfo::Auth::HapPin       ? "apple tv, hap pin"
-              : auth == RaopDeviceInfo::Auth::HapTransient ? "mac/homepod, transient"
-              :                                             "airplay 1");
+    std::printf("connecting to %s:%u (%s, %s)...\n", host.c_str(), port, name.c_str(), modeText(auth, airplay2));
     sender.start(host, port, name);
 
     while (!done.load() && !g_interrupted.load()) loop.pump(sender);
