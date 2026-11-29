@@ -8,6 +8,7 @@
 #include "raop_mdns.h"
 #include "raop_net_shim.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
